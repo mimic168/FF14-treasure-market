@@ -159,7 +159,7 @@ const state={map:readPref('ff14-treasure-map','G18'),source:'all',world:readPref
 if(!DATA.maps.some(m=>m.id===state.map)&&state.map!=='all')state.map='G18';
 if(state.world!==DC&&!worlds[state.world])state.world=DC;
 // GA4 評估 ID：請填入藏寶圖網站獨立的 G-XXXXXXXXXX；空字串時完全停用 GA4。
-const ANALYTICS_ID='',ANALYTICS_PREF='treasure-analytics-consent-v1';
+const ANALYTICS_ID='G-ZLP8MG876C',ANALYTICS_PREF='treasure-analytics-consent-v1';
 const ANALYTICS_CONFIGURED=/^G-[A-Z0-9]{6,}$/i.test(ANALYTICS_ID);
 const ANALYTICS_DISABLE='ga-disable-'+ANALYTICS_ID;
 const analytics={enabled:false,initialized:false,pageSent:false};
