@@ -98,7 +98,7 @@ button.map-detail:hover:not(:disabled){color:var(--gold);background:transparent;
 <section id="analyticsNotice" class="analytics-notice" aria-label="選用使用統計" hidden><span><strong>使用統計（選用）</strong>同意後，透過 Google Analytics 記錄寶圖選擇、查價與物品點擊等操作，協助改善工具。可隨時由頁尾設定關閉。</span><div class="analytics-actions"><button type="button" id="analyticsReject">略過</button><button type="button" id="analyticsAccept" class="primary">同意統計</button></div></section>
 <div class="layout">
   <aside class="sidebar"><div class="side-title">藏寶圖分類</div><nav class="nav" id="mapnav" aria-label="藏寶圖"></nav></aside>
-  <main class="main">
+  <main class="main" id="mainContent">
     <section class="panel overview">
       <div class="heading"><div><h2 id="title"></h2><div class="sub" id="subtitle"></div><div class="meta" id="mapmeta"></div></div><a id="maplink" href="#" target="_blank" rel="noopener noreferrer">查看地圖本身價格 ↗</a></div>
       <div class="mapmarket" id="mapmarket">
@@ -346,17 +346,32 @@ function filtered(){
 function buildNav(){
  const nav=$('mapnav');
  nav.innerHTML='<button class="all" data-map="overview">寶圖行情總覽</button><button class="all" data-map="all">所有掉落物</button><div class="nav-divider" aria-hidden="true"></div>'+NAV_MAPS.map(m=>'<button class="'+(m.id.startsWith('G')?'':'special')+'" data-map="'+safe(m.id)+'"><span class="code">'+safe(m.id)+'</span><span class="mapdesc">'+safe(m.id.startsWith('G')?m.desc:m.name)+'<small>Lv. '+m.level+'　'+(m.party===8?'8 人':'單人')+(m.scopes.some(s=>s.type==='魔紋寶庫')?' · 魔紋':'')+'</small></span></button>').join('');
- nav.addEventListener('click',e=>{const btn=e.target.closest('button[data-map]');if(btn&&btn.dataset.map!==state.map)changeMap(btn.dataset.map)});
+ nav.addEventListener('click',e=>{const btn=e.target.closest('button[data-map]');if(btn)changeMap(btn.dataset.map,true)});
 }
 function setupWorld(){
  $('world').innerHTML='<option value="'+DC+'">陸行鳥・全資料中心</option>'+Object.entries(worlds).map(([id,n])=>'<option value="'+id+'">'+n+'</option>').join('');
  $('world').value=state.world;$('world').addEventListener('change',()=>{state.world=$('world').value;writePref('ff14-treasure-world',state.world);state.page=1;render();scheduleAutoQuery();});
 }
-function changeMap(map){
- if(map===state.map||map!=='overview'&&map!=='all'&&!DATA.maps.some(m=>m.id===map))return;
+// 只調整左側分類的內部捲軸，讓選取項目可見。
+function revealSelectedMapNav(){
+ const nav=$('mapnav'),sidebar=nav.closest('.sidebar'),selected=nav.querySelector('button.active');
+ if(!sidebar||!selected||sidebar.scrollHeight<=sidebar.clientHeight+1)return;
+ const box=sidebar.getBoundingClientRect(),item=selected.getBoundingClientRect(),top=box.top+sidebar.clientTop,bottom=top+sidebar.clientHeight;
+ const inset=6;
+ if(item.top<top+inset)sidebar.scrollTop+=item.top-top-inset;
+ else if(item.bottom>bottom-inset)sidebar.scrollTop+=item.bottom-bottom+inset;
+}
+// 點擊分類或查看掉落時，對齊主內容頂端與左側 sticky 分類的 12px 上緣。
+function revealMapContent(){
+ const main=$('mainContent'),top=Math.max(0,window.scrollY+main.getBoundingClientRect().top-12);
+ window.scrollTo({top,behavior:'auto'});
+}
+function changeMap(map,alignContent=false){
+ if(map===state.map){if(alignContent){revealMapContent();revealSelectedMapNav();}return;}
+ if(map!=='overview'&&map!=='all'&&!DATA.maps.some(m=>m.id===map))return;
  const overviewChanged=isMapOverview()!==(map==='overview');
  state.map=map;state.source='all';state.page=1;if(overviewChanged){$('tradeFilter').value='all';$('sort').value=map==='overview'?'map-order':'desc';}trackAnalytics('map_select');
- $('search').value='';$('category').value='';renderMap();render();scheduleAutoQuery();
+ $('search').value='';$('category').value='';renderMap();render();if(alignContent){revealMapContent();revealSelectedMapNav();}scheduleAutoQuery();
 }
 function renderMap(){
  const maps=currentMaps(),m=maps[0],all=state.map==='all',overview=isMapOverview(),global=all||overview;
@@ -613,6 +628,6 @@ $('category').addEventListener('change',()=>trackAnalytics('item_filter',{filter
 $('tradeFilter').addEventListener('change',()=>trackAnalytics('item_filter',{filter_type:'trade',filter_value:$('tradeFilter').value}));
 $('sort').addEventListener('change',()=>trackAnalytics('market_sort',{sort_order:$('sort').value}));
 $('title').addEventListener('click',e=>{const copy=e.target.closest('button.copy-name');if(copy)void copyItemName(copy)});
-$('rows').addEventListener('click',e=>{const detail=e.target.closest('button.map-detail');if(detail){changeMap(detail.dataset.openMap);return}const copy=e.target.closest('button.copy-name');if(copy){void copyItemName(copy);return}const wiki=e.target.closest('a.wiki-link');if(wiki){trackAnalytics('item_wiki_click',{game_item_id:wiki.dataset.itemId,item_type:isMapOverview()?'map':'drop'});return}const a=e.target.closest('a.market-link');if(!a)return;const match=a.getAttribute('href')?.match(/^https:\/\/universalis\.app\/market\/(\d+)$/);if(match)trackAnalytics('item_market_click',{game_item_id:match[1],item_type:isMapOverview()?'map':'drop'})});
+$('rows').addEventListener('click',e=>{const detail=e.target.closest('button.map-detail');if(detail){changeMap(detail.dataset.openMap,true);return}const copy=e.target.closest('button.copy-name');if(copy){void copyItemName(copy);return}const wiki=e.target.closest('a.wiki-link');if(wiki){trackAnalytics('item_wiki_click',{game_item_id:wiki.dataset.itemId,item_type:isMapOverview()?'map':'drop'});return}const a=e.target.closest('a.market-link');if(!a)return;const match=a.getAttribute('href')?.match(/^https:\/\/universalis\.app\/market\/(\d+)$/);if(match)trackAnalytics('item_market_click',{game_item_id:match[1],item_type:isMapOverview()?'map':'drop'})});
 $('maplink').addEventListener('click',()=>{const m=marketMap();if(m)trackAnalytics('item_market_click',{game_item_id:String(m.mapItem),item_type:'map'})});
 </script></body></html>
