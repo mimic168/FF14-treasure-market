@@ -149,7 +149,7 @@ button.map-detail:hover:not(:disabled){color:var(--gold);background:transparent;
     <footer class="foot">
       <details id="infoDetails"><summary>行情說明</summary>
         <p>本站為非官方玩家工具，掉落資料依繁中服 7.3 整理，市場行情由 Universalis 提供，僅供參考。</p>
-        <p>價格為單件未稅價格，成交統計採最近 4 天資料。</p>
+        <p>價格為單件未稅價格，成交統計採最近 4 天資料。若行情來源伺服器異常，整筆行情不顯示。</p>
       </details>
       <div class="footer-meta"><div class="footer-links"><button type="button" class="analytics-link" id="analyticsSettings">使用統計設定</button><button type="button" class="analytics-link" id="creditsSettings">致謝</button><a class="analytics-link" href="https://www.threads.com/@silverflag8624" target="_blank" rel="noopener noreferrer">聯絡作者：貓蟲</a></div><span>© SQUARE ENIX</span></div>
     </footer>
@@ -180,6 +180,11 @@ button.map-detail:hover:not(:disabled){color:var(--gold);background:transparent;
 const DATA=JSON.parse(document.getElementById('treasure-data').textContent);
 const worlds={4028:'伊弗利特',4029:'迦樓羅',4030:'利維坦',4031:'鳳凰',4032:'奧汀',4033:'巴哈姆特',4034:'拉姆',4035:'泰坦'};
 const DC='陸行鳥';
+const isTaiwanWorld=id=>Number.isInteger(Number(id))&&Object.hasOwn(worlds,Number(id));
+const isWorldInScope=(id,scope)=>isTaiwanWorld(id)&&(scope===DC||Number(id)===Number(scope));
+// 整筆丟棄可疑的行情數值，僅保留查詢時間以遵守原有 60 秒冷卻。
+const invalidQuote=(queried=Date.now())=>({status:'anomaly',queried});
+const isAnomaly=p=>p?.status==='anomaly';
 const $=id=>document.getElementById(id), fmt=n=>Number(n).toLocaleString('zh-TW'), collator=new Intl.Collator('zh-Hant',{numeric:true});
 const safe=(s)=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const marketLink=id=>'https://universalis.app/market/'+encodeURIComponent(id);
@@ -280,7 +285,7 @@ function initAnalytics(){
  $('closeAnalytics').onclick=()=>$('analyticsDialog').close();
  setAnalyticsConsent(pref==='yes',false);
 }
-const CACHE_MS=60000, DEBOUNCE_MS=300, pricesByScope=new Map(), attempts=new Map(), groupNotes=new Map();
+const CACHE_MS=60000, DEBOUNCE_MS=300, ANOMALY_RETRY_DELAYS_MS=[3000,3000,5000,5000], ANOMALY_RETRY_MAX=ANOMALY_RETRY_DELAYS_MS.length, pricesByScope=new Map(), attempts=new Map(), groupNotes=new Map();
 let queryTimer=null,rateLimitUntil=0;
 const nonMarketMaps=new Set([19770]); // verified unavailable in 7.3 market-item snapshot
 const groupKey=(scope=state.world,map=state.map)=>scope+':'+map;
@@ -293,13 +298,22 @@ function priceCache(scope=state.world){
  if(!pricesByScope.has(scope)){
   let saved=[];
   try{saved=JSON.parse(sessionStorage.getItem('ff14-treasure-v04-cache-'+scope)||'[]');if(!Array.isArray(saved))saved=[]}catch{saved=[]}
-  pricesByScope.set(scope,new Map(saved.filter(x=>Array.isArray(x)&&Number.isInteger(x[0])&&fetched(x[1]))));
+  const valid=saved.filter(x=>Array.isArray(x)&&Number.isInteger(x[0])&&fetched(x[1]));
+  let migrated=false;
+  const entries=valid.map(([id,p])=>{
+   if(isAnomaly(p)||(p.status==='ok'&&!isWorldInScope(p.world,scope))||(p.world!=null&&!isWorldInScope(p.world,scope))){
+    migrated=true;return [id,{...invalidQuote(p.queried),...(Number.isFinite(p.lastAttempt)?{lastAttempt:p.lastAttempt}:{})}];
+   }
+   return [id,p];
+  });
+  pricesByScope.set(scope,new Map(entries));
+  if(migrated)persistCache(scope);
  }
  return pricesByScope.get(scope);
 }
 function persistCache(scope){try{sessionStorage.setItem('ff14-treasure-v04-cache-'+scope,JSON.stringify([...priceCache(scope)].filter(([,p])=>fetched(p))))}catch{}}
 function waitForItem(scope,id){
- const p=priceCache(scope).get(id),last=Math.max(attempts.get(itemKey(scope,id))||0,p?.queried||0);
+ const p=priceCache(scope).get(id),last=Math.max(attempts.get(itemKey(scope,id))||0,p?.queried||0,p?.lastAttempt||0);
  return Math.max(0,last+CACHE_MS-Date.now());
 }
 function targetIds(){
@@ -332,8 +346,11 @@ function aggregate(applySource=true){
 function filtered(){
  const q=$('search').value.trim().toLowerCase(),cat=$('category').value,trade=$('tradeFilter').value,mode=$('sort').value,c=priceCache();
  const items=aggregate().filter(i=>(!q||i.name.toLowerCase().includes(q)||i.en.toLowerCase().includes(q)||String(i.id).includes(q))&&(isMapOverview()||!cat||i.cat===cat)&&(trade==='all'||(trade==='market')===i.market));
- if(isMapOverview()&&mode==='map-order')return items;
+ // 在分頁前將異常行情固定排到最後，寶圖預設順序亦保留（正常項目不變）。
+ const anomalyRank=i=>Number(isAnomaly(c.get(i.id)));
+ if(isMapOverview()&&mode==='map-order')return items.sort((a,b)=>anomalyRank(a)-anomalyRank(b));
  items.sort((a,b)=>{
+  const anomalyOrder=anomalyRank(a)-anomalyRank(b);if(anomalyOrder)return anomalyOrder;
   if(mode==='name')return collator.compare(a.name,b.name)||a.id-b.id;
    const key=mode.startsWith('velocity-')?'dailyVolume':mode.startsWith('average-')?'averagePrice':'price';
   const x=c.get(a.id)?.[key],y=c.get(b.id)?.[key],validX=Number.isFinite(x),validY=Number.isFinite(y);
@@ -411,10 +428,17 @@ function ageLabel(ts){
  if(min<1)return ['剛剛',''];if(min<60)return [min+' 分鐘前',''];
  const h=Math.floor(min/60);if(h<24)return [h+' 小時前',''];return [Math.floor(h/24)+' 天前','stale'];
 }
+function anomalyCell(){
+ return '<span class="status-text err" title="行情來源伺服器不屬於選定範圍或缺少有效伺服器 ID">資料異常</span>';
+}
+function worldCell(p){
+ return isAnomaly(p)?anomalyCell():p?.world&&isTaiwanWorld(p.world)?safe(worlds[p.world]):'—';
+}
 function priceCell(i,p,showQuality=true){
  if(!i.market)return '<span class="status-text">不可交易</span>';
  if(!p)return '<span class="status-text">尚未查詢</span>';
  if(p.status==='loading')return '<span class="status-text">查詢中…</span>';
+ if(isAnomaly(p))return anomalyCell();
  if(p.status==='error')return '<span class="status-text err" title="'+safe(p.error)+'">查詢失敗</span>';
  if(p.status==='missing')return '<span class="status-text">無市場資料</span>';
  if(p.status==='empty')return '<span class="status-text">無已知掛單</span>';
@@ -425,6 +449,7 @@ function averageCell(i,p,showQuality=true){
  if(!i.market)return '<span class="status-text">不可交易</span>';
  if(!p)return '<span class="status-text">尚未查詢</span>';
  if(p.status==='loading')return '<span class="status-text">查詢中…</span>';
+ if(isAnomaly(p))return anomalyCell();
  if(p.status==='error')return '<span class="status-text err" title="'+safe(p.error)+'">查詢失敗</span>';
  const hasNq=Number.isFinite(p.nqAverage),hasHq=Number.isFinite(p.hqAverage);
  if(!hasNq&&!hasHq)return '<span class="status-text">無成交統計</span>';
@@ -441,6 +466,7 @@ function velocityCell(i,p,showQuality=true){
  if(!i.market)return '<span class="status-text">不可交易</span>';
  if(!p)return '<span class="status-text">尚未查詢</span>';
  if(p.status==='loading')return '<span class="status-text">查詢中…</span>';
+ if(isAnomaly(p))return anomalyCell();
  if(p.status==='error')return '<span class="status-text err" title="'+safe(p.error)+'">查詢失敗</span>';
  if(!Number.isFinite(p.dailyVolume))return '<span class="status-text" title="API 未回傳此範圍的成交量統計">無資料</span>';
  const label='NQ '+formatVolume(p.nqVolume)+' · HQ '+formatVolume(p.hqVolume);
@@ -453,10 +479,10 @@ function render(){
   const p=displayPrice(i.id);
   if(isMapOverview()){
    const mapActions=itemActions(i,true);
-   return '<tr><td><div class="itemname">'+safe(i.name)+copyButton(i,'map')+'</div><div class="itemmeta item-links"><span>Lv. '+i.level+' · '+(i.party===8?'8 人':'單人')+'</span>'+mapActions+'</div></td><td><div class="map-type"><span>'+safe(i.desc)+'</span><button type="button" class="map-detail" data-open-map="'+safe(i.mapId)+'" aria-label="'+safe('查看 '+i.name+' 的掉落物')+'">查看掉落</button></div></td><td class="price">'+priceCell(i,p,false)+'</td><td class="average">'+averageCell(i,p,false)+'</td><td class="velocity">'+velocityCell(i,p,false)+'</td><td class="world">'+(p?.world?safe(worlds[p.world]||p.world):'—')+'</td></tr>';
+   return '<tr><td><div class="itemname">'+safe(i.name)+copyButton(i,'map')+'</div><div class="itemmeta item-links"><span>Lv. '+i.level+' · '+(i.party===8?'8 人':'單人')+'</span>'+mapActions+'</div></td><td><div class="map-type"><span>'+safe(i.desc)+'</span><button type="button" class="map-detail" data-open-map="'+safe(i.mapId)+'" aria-label="'+safe('查看 '+i.name+' 的掉落物')+'">查看掉落</button></div></td><td class="price">'+priceCell(i,p,false)+'</td><td class="average">'+averageCell(i,p,false)+'</td><td class="velocity">'+velocityCell(i,p,false)+'</td><td class="world">'+worldCell(p)+'</td></tr>';
   }
   const sourceTags=i.sources.map(s=>'<span class="sourcepill '+(s.type==='魔紋寶庫'?'vault':'')+'" title="'+safe(s.origin+(s.hist?'（僅歷史紀錄）':''))+'">'+safe(s.label)+'</span>').join('');
-  return '<tr><td><div class="itemname">'+safe(i.name)+copyButton(i)+'</div><div class="itemmeta item-links"><span>'+safe(i.cat)+(i.historic?' · <span class="stale">舊版實測</span>':'')+'</span>'+itemActions(i)+'</div></td><td><div class="sources-cell">'+sourceTags+'</div></td><td class="price">'+priceCell(i,p)+'</td><td class="average">'+averageCell(i,p)+'</td><td class="velocity">'+velocityCell(i,p)+'</td><td class="world">'+(p?.world?safe(worlds[p.world]||p.world):'—')+'</td></tr>';
+  return '<tr><td><div class="itemname">'+safe(i.name)+copyButton(i)+'</div><div class="itemmeta item-links"><span>'+safe(i.cat)+(i.historic?' · <span class="stale">舊版實測</span>':'')+'</span>'+itemActions(i)+'</div></td><td><div class="sources-cell">'+sourceTags+'</div></td><td class="price">'+priceCell(i,p)+'</td><td class="average">'+averageCell(i,p)+'</td><td class="velocity">'+velocityCell(i,p)+'</td><td class="world">'+worldCell(p)+'</td></tr>';
  }).join(''):'<tr><td colspan="6" class="no-results">沒有符合篩選條件的物品。</td></tr>';
  $('range').textContent=items.length?fmt((state.page-1)*size+1)+'–'+fmt(Math.min(state.page*size,items.length))+' / '+fmt(items.length)+' 件':'0 件';
  $('pageLabel').textContent=state.page+' / '+pages;$('prev').disabled=state.page<=1;$('next').disabled=state.page>=pages;
@@ -473,6 +499,8 @@ function renderQueryTime(){
  if(records.length&&records.length<ids.length)note.push('部分物品尚無查詢結果');
  if(earliest&&latest-earliest>60000)note.push('部分資料沿用較早快取');
  if(records.some(p=>p.refreshFailed))note.push('部分更新失敗，保留舊資料');
+ const anomalous=records.filter(isAnomaly).length;
+ if(anomalous)note.push(anomalous+' 件資料異常');
  $('queryTimeNote').textContent=note.join(' · ');
 }
 function setStatus(msg,done=0,total=1,notice=false){
@@ -482,6 +510,21 @@ function setStatus(msg,done=0,total=1,notice=false){
 function parseTimestamp(v){const t=Number(v);return Number.isFinite(t)&&t>0?(t<1e11?t*1000:t):null}
 function parseResult(result,scope){
  const level=scope===DC?'dc':'world', candidates=[];
+ const upload=Array.isArray(result?.worldUploadTimes)?result.worldUploadTimes:[];
+ // 只驗證所選行情層級；region 可能涵蓋其他資料中心，不混用。
+ // 單服回應允許省略 worldId（由已選伺服器推定），但不能給出不同或無效 ID。
+ for(const quality of ['nq','hq']){
+  const listing=result?.[quality]?.minListing?.[level];
+  const recent=result?.[quality]?.recentPurchase?.[level];
+  if(listing){
+   const price=Number(listing.price),wid=listing.worldId;
+   if(wid!=null&&!isWorldInScope(wid,scope))return invalidQuote();
+   if(Number.isFinite(price)&&price>0&&scope===DC&&wid==null)return invalidQuote();
+  }
+  if(recent?.worldId!=null&&!isWorldInScope(recent.worldId,scope))return invalidQuote();
+ }
+ // 上傳時間可能列出多個繁中服；明確出現其他地區 ID 時整筆視為異常。
+ if(upload.some(x=>x?.worldId!=null&&!isTaiwanWorld(x.worldId)))return invalidQuote();
  // Only use the selected scope; no fallback to a whole-region estimate for a single world.
  const getVolume=quality=>{
   const raw=result?.[quality]?.dailySaleVelocity?.[level]?.quantity;
@@ -504,9 +547,9 @@ function parseResult(result,scope){
  const volumes={dailyVolume,nqVolume,hqVolume,averagePrice,nqAverage,hqAverage};
  for(const [quality,hq] of [['nq',false],['hq',true]]){
   const listing=result?.[quality]?.minListing?.[level];
-  const price=Number(listing?.price);if(listing&&Number.isFinite(price)&&price>0)candidates.push({price,world:Number(listing.worldId)||(scope===DC?null:Number(scope)),hq});
+  const price=Number(listing?.price);
+  if(listing&&Number.isFinite(price)&&price>0)candidates.push({price,world:Number(listing.worldId??scope),hq});
  }
- const upload=Array.isArray(result?.worldUploadTimes)?result.worldUploadTimes:[];
  if(!candidates.length){const last=upload.map(x=>parseTimestamp(x.timestamp)).filter(Boolean);return {status:last.length||dailyVolume!==null||nqAverage!==null||hqAverage!==null?'empty':'missing',timestamp:last.length?Math.max(...last):null,queried:Date.now(),...volumes}}
  candidates.sort((a,b)=>a.price-b.price);const min=candidates[0],u=upload.find(x=>Number(x.worldId)===min.world);
  return {status:'ok',...min,timestamp:parseTimestamp(u?.timestamp),queried:Date.now(),...volumes};
@@ -522,11 +565,12 @@ function renderMapMarket(){
  $('mapprice').innerHTML=priceCell({market},p,false);
  $('mapaverage').innerHTML=averageCell({market},p,false);
  $('mapvelocity').innerHTML=velocityCell({market},p,false);
- const world=market&&p?.status==='ok'&&p?.world?(worlds[p.world]||p.world):'';
- $('mapworld').innerHTML=world?'<span class="mapworldval">'+safe(world)+'</span>':'<span class="mapworldval empty">—</span>';
+ const world=market&&p?.status==='ok'&&isTaiwanWorld(p.world)?worlds[p.world]:'';
+ $('mapworld').innerHTML=market&&isAnomaly(p)?anomalyCell():world?'<span class="mapworldval">'+safe(world)+'</span>':'<span class="mapworldval empty">—</span>';
  let note;
  if(!market)note='此寶圖不可在市場交易。';
  else if(p?.status==='loading')note='正在查詢寶圖行情⋯';
+ else if(isAnomaly(p))note='行情來源異常，暫不顯示價格及成交統計。';
  else if(p?.status==='error')note='寶圖行情查詢失敗：'+(p.error||'請稍後再試');
  else if(p?.refreshFailed)note='更新失敗，保留舊行情。';
  else if(world)note='';
@@ -555,6 +599,30 @@ function scheduleAutoQuery(){
  const scope=state.world,c=priceCache(scope);
  if(targetIds().some(id=>!fetched(c.get(id))&&waitForItem(scope,id)<=0))queryTimer=setTimeout(()=>queryPrices(false),DEBOUNCE_MS);
 }
+// 可取消的重試等待，切換地圖或手動停止時立即結束等待。
+function queryDelay(ms,signal){
+ if(signal.aborted)return Promise.resolve(false);
+ return new Promise(resolve=>{
+  let timer;
+  const finish=ok=>{clearTimeout(timer);signal.removeEventListener('abort',cancel);resolve(ok)};
+  const cancel=()=>finish(false);
+  timer=setTimeout(()=>finish(true),ms);signal.addEventListener('abort',cancel,{once:true});
+ });
+}
+async function requestPriceChunk(scope,chunk,ctrl){
+ if(ctrl.signal.aborted)throw new DOMException('查詢已停止','AbortError');
+ const started=Date.now();
+ for(const id of chunk)attempts.set(itemKey(scope,id),started);
+ const part=new AbortController(),abort=()=>part.abort();
+ ctrl.signal.addEventListener('abort',abort,{once:true});
+ const timer=setTimeout(()=>part.abort(),20000);
+ try{
+  const j=await fetchJson('https://universalis.app/api/v2/aggregated/'+encodeURIComponent(scope)+'/'+chunk.join(','),part.signal);
+  if(ctrl.signal.aborted)throw new DOMException('查詢已停止','AbortError');
+  if(!Array.isArray(j.results))throw new Error('API 回應格式異常');
+  return new Map(j.results.map(x=>[Number(x.itemId??x.itemID),x]));
+ }finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',abort)}
+}
 async function queryPrices(manual=true){
  if(state.job)return;
  clearTimeout(queryTimer);
@@ -570,20 +638,19 @@ async function queryPrices(manual=true){
   render();return;
  }
  const ctrl=new AbortController(),job={scope,key,ctrl,idsSet:new Set(ids),switched:false};
- state.job=job;let processed=0,errors=0,success=0,empty=0;
+ state.job=job;let processed=0,errors=0,success=0,empty=0,anomalous=0,rateLimited=false,retryFailed=false;
+ const pending=new Set();
  render();setStatus('查詢中：'+(isMapOverview()?'寶圖本身':state.map==='all'?'所有可交易掉落物':'寶圖與可交易掉落物')+'（沿用 '+fmt(targets.length-ids.length)+' 件已有／近期請求資料）',0,ids.length);
  try{
   for(let pos=0;pos<ids.length&&!ctrl.signal.aborted;pos+=50){
-   const chunk=ids.slice(pos,pos+50);let timer;
-   // A canceled context is allowed to return later and retry after the short cooldown.
-   for(const id of chunk)attempts.set(itemKey(scope,id),Date.now());
+   const chunk=ids.slice(pos,pos+50);
    try{
-    const part=new AbortController(),abort=()=>part.abort();ctrl.signal.addEventListener('abort',abort,{once:true});timer=setTimeout(()=>part.abort(),20000);
-    let j;
-    try{j=await fetchJson('https://universalis.app/api/v2/aggregated/'+encodeURIComponent(scope)+'/'+chunk.join(','),part.signal)}finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',abort)}
-    if(!Array.isArray(j.results))throw new Error('API 回應格式異常');
-    const found=new Map(j.results.map(x=>[Number(x.itemId??x.itemID),x]));
-    for(const id of chunk){const result=found.get(id),p=result?parseResult(result,scope):{status:'missing',queried:Date.now()};cache.set(id,p);if(p.status==='ok')success++;else empty++}
+    const found=await requestPriceChunk(scope,chunk,ctrl);
+    for(const id of chunk){
+     const result=found.get(id),p=result?parseResult(result,scope):{status:'missing',queried:Date.now()};
+     cache.set(id,p);
+     if(p.status==='ok')success++;else if(isAnomaly(p)){anomalous++;pending.add(id)}else empty++;
+    }
     persistCache(scope);
    }catch(e){
     if(ctrl.signal.aborted){
@@ -593,17 +660,55 @@ async function queryPrices(manual=true){
     }
     for(const id of chunk){const old=cache.get(id);cache.set(id,fetched(old)?{...old,refreshFailed:true}:{status:'error',error:String(e.message||e),queried:Date.now()})}
     errors+=chunk.length;
-    if(e.status===429){processed+=chunk.length;break}
-   }finally{clearTimeout(timer)}
+    if(e.status===429){rateLimited=true;processed+=chunk.length;break}
+   }
    processed+=chunk.length;
-   if(groupKey()===key){setStatus('已處理 '+fmt(processed)+' / '+fmt(ids.length)+' 件；有價 '+fmt(success)+' 件，無資料／無掛單 '+fmt(empty)+' 件，失敗 '+fmt(errors)+' 件。',processed,ids.length);render()}
-   if(pos+50<ids.length&&!ctrl.signal.aborted)await new Promise(resolve=>setTimeout(resolve,250));
+   if(groupKey()===key){setStatus('已處理 '+fmt(processed)+' / '+fmt(ids.length)+' 件；有價 '+fmt(success)+' 件，無資料／無掛單 '+fmt(empty)+' 件，資料異常 '+fmt(anomalous)+' 件，失敗 '+fmt(errors)+' 件。',processed,ids.length);render()}
+   if(pos+50<ids.length&&!ctrl.signal.aborted)await queryDelay(250,ctrl.signal);
+  }
+  // Only retry items flagged by this job, never normal items or old cached anomalies.
+  // Group into the original 50-item batches, wait between rounds, and cap at 4 extra requests per item (3s, 3s, 5s, 5s).
+  for(let round=1;round<=ANOMALY_RETRY_MAX&&pending.size&&!ctrl.signal.aborted&&!rateLimited&&!retryFailed;round++){
+   if(rateLimitUntil>Date.now()){rateLimited=true;break}
+   const delay=ANOMALY_RETRY_DELAYS_MS[round-1];
+   if(groupKey()===key)setStatus('偵測到 '+fmt(pending.size)+' 件異常行情，'+(delay/1000)+' 秒後自動重查（'+round+' / '+ANOMALY_RETRY_MAX+'）…',processed,ids.length);
+   if(!await queryDelay(delay,ctrl.signal))break;
+   const retryIds=[...pending];
+   for(let pos=0;pos<retryIds.length&&!ctrl.signal.aborted;pos+=50){
+    if(rateLimitUntil>Date.now()){rateLimited=true;break}
+    const chunk=retryIds.slice(pos,pos+50);
+    // The retry alone is a bounded exception to the cooldown. Preserve its attempt timestamp
+    // even on cancellation or network failure, without changing the last successful query time.
+    const started=Date.now();
+    for(const id of chunk){const old=cache.get(id);cache.set(id,{...old,lastAttempt:started})}
+    persistCache(scope);
+    try{
+     const found=await requestPriceChunk(scope,chunk,ctrl);
+     for(const id of chunk){
+      const result=found.get(id);
+      if(!result)continue;
+      const p=parseResult(result,scope);
+      if(p.status==='missing')continue; // No usable new result: keep the anomaly flagged.
+      cache.set(id,p);
+      if(isAnomaly(p))continue;
+      pending.delete(id);anomalous--;
+      if(p.status==='ok')success++;else empty++;
+     }
+     persistCache(scope);
+    }catch(e){
+     if(ctrl.signal.aborted)break;
+     if(e.status===429)rateLimited=true;else retryFailed=true;
+     break; // Do not retry connection, server, format or rate-limit failures.
+    }
+    if(groupKey()===key){setStatus('異常行情重查（'+round+' / '+ANOMALY_RETRY_MAX+'）：尚有 '+fmt(pending.size)+' 件異常。',processed,ids.length);render()}
+    if(pos+50<retryIds.length&&!ctrl.signal.aborted)await queryDelay(250,ctrl.signal);
+   }
   }
  }finally{
   persistCache(scope);
-  const end=ctrl.signal.aborted?'已停止':processed<ids.length?'已暫停（可能遇到 API 頻率限制）':'查詢完成';
-  const msg=end+'：'+fmt(processed)+' / '+fmt(ids.length)+' 件；有價 '+fmt(success)+' 件，無資料／無掛單 '+fmt(empty)+' 件，失敗 '+fmt(errors)+' 件。'+(errors?' 先保留已有行情，可稍後手動更新。':'');
-  const notice=!!(errors||ctrl.signal.aborted||processed<ids.length);
+  const end=ctrl.signal.aborted?'已停止':rateLimited||processed<ids.length?'已暫停（可能遇到 API 頻率限制）':'查詢完成';
+  const msg=end+'：'+fmt(processed)+' / '+fmt(ids.length)+' 件；有價 '+fmt(success)+' 件，無資料／無掛單 '+fmt(empty)+' 件，資料異常 '+fmt(anomalous)+' 件，失敗 '+fmt(errors)+' 件。'+(retryFailed?' 異常行情重查失敗，已停止重查。':'')+(errors?' 先保留已有行情，可稍後手動更新。':'');
+  const notice=!!(errors||anomalous||retryFailed||rateLimited||ctrl.signal.aborted||processed<ids.length);
   groupNotes.set(key,{msg,done:processed,total:ids.length,notice});
   state.job=null;render();
   if(groupKey()===key&&!job.switched)setStatus(msg,processed,ids.length,notice);
