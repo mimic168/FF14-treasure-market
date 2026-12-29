@@ -366,11 +366,23 @@ function revealMapContent(){
  const main=$('mainContent'),top=Math.max(0,window.scrollY+main.getBoundingClientRect().top-12);
  window.scrollTo({top,behavior:'auto'});
 }
-function changeMap(map,alignContent=false){
+// 單頁內的寶圖切換寫入瀏覽器歷史；不改網址，也不因排序、篩選或查價建立新歷史。
+function saveMapHistory(map,replace=false){
+ try{if(replace)window.history.replaceState({treasureView:map},'');else window.history.pushState({treasureView:map},'');}catch{}
+}
+function initMapHistory(){
+ saveMapHistory(state.map,true);
+ try{window.history.scrollRestoration='manual';}catch{}
+ window.addEventListener('popstate',e=>{
+  const map=e.state?.treasureView;
+  if(typeof map==='string')changeMap(map,true,false);
+ });
+}
+function changeMap(map,alignContent=false,recordHistory=true){
  if(map===state.map){if(alignContent){revealMapContent();revealSelectedMapNav();}return;}
  if(map!=='overview'&&map!=='all'&&!DATA.maps.some(m=>m.id===map))return;
  const overviewChanged=isMapOverview()!==(map==='overview');
- state.map=map;state.source='all';state.page=1;if(overviewChanged){$('tradeFilter').value='all';$('sort').value=map==='overview'?'map-order':'desc';}trackAnalytics('map_select');
+ state.map=map;state.source='all';state.page=1;if(recordHistory)saveMapHistory(map);if(overviewChanged){$('tradeFilter').value='all';$('sort').value=map==='overview'?'map-order':'desc';}trackAnalytics('map_select');
  $('search').value='';$('category').value='';renderMap();render();if(alignContent){revealMapContent();revealSelectedMapNav();}scheduleAutoQuery();
 }
 function renderMap(){
@@ -621,7 +633,7 @@ $('closeCredits').onclick=()=>$('creditsDialog').close();
 for(const id of ['search','category','tradeFilter','sort','pageSize'])$(id).addEventListener(id==='search'?'input':'change',()=>{state.page=1;render()});
 $('prev').onclick=()=>{state.page--;render()};$('next').onclick=()=>{state.page++;render()};
 $('query').onclick=()=>{trackAnalytics('market_refresh');queryPrices(true)};$('cancel').onclick=()=>state.job?.ctrl.abort();
-$('sort').value='map-order';buildNav();setupWorld();renderMap();render();initAnalytics();scheduleAutoQuery();
+$('sort').value='map-order';buildNav();setupWorld();renderMap();render();initMapHistory();initAnalytics();scheduleAutoQuery();
 $('world').addEventListener('change',()=>trackAnalytics('market_world_select'));
 $('sourcefilters').addEventListener('change',()=>trackAnalytics('item_filter',{filter_type:'drop_source',filter_value:state.source}));
 $('category').addEventListener('change',()=>trackAnalytics('item_filter',{filter_type:'category',filter_value:$('category').value||'all'}));
