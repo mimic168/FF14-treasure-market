@@ -149,7 +149,7 @@ button.map-detail:hover:not(:disabled){color:var(--gold);background:transparent;
     <footer class="foot">
       <details id="infoDetails"><summary>行情說明</summary>
         <p>本站為非官方玩家工具，掉落資料依繁中服 7.3 整理，市場行情由 Universalis 提供，僅供參考。</p>
-        <p>價格為單件未稅價格，成交統計採最近 4 天資料。若行情來源伺服器異常，整筆行情不顯示。</p>
+        <p>價格為單件未稅價格，成交統計採最近 4 天資料。若行情來源異常則重查或驗證詳細掛單；無法驗證的價格或成交統計不顯示。</p>
       </details>
       <div class="footer-meta"><div class="footer-links"><button type="button" class="analytics-link" id="analyticsSettings">使用統計設定</button><button type="button" class="analytics-link" id="creditsSettings">致謝</button><a class="analytics-link" href="https://www.threads.com/@silverflag8624" target="_blank" rel="noopener noreferrer">聯絡作者：貓蟲</a></div><span>© SQUARE ENIX</span></div>
     </footer>
@@ -285,7 +285,7 @@ function initAnalytics(){
  $('closeAnalytics').onclick=()=>$('analyticsDialog').close();
  setAnalyticsConsent(pref==='yes',false);
 }
-const CACHE_MS=60000, DEBOUNCE_MS=300, ANOMALY_RETRY_DELAYS_MS=[3000,3000,5000,5000], ANOMALY_RETRY_MAX=ANOMALY_RETRY_DELAYS_MS.length, pricesByScope=new Map(), attempts=new Map(), groupNotes=new Map();
+const CACHE_MS=60000, DEBOUNCE_MS=300, ANOMALY_RETRY_STAGES=[{delay:3000,detail:false},{delay:3000,detail:true},{delay:5000,detail:false},{delay:5000,detail:true}], ANOMALY_RETRY_MAX=ANOMALY_RETRY_STAGES.length, pricesByScope=new Map(), attempts=new Map(), groupNotes=new Map();
 let queryTimer=null,rateLimitUntil=0;
 const nonMarketMaps=new Set([19770]); // verified unavailable in 7.3 market-item snapshot
 const groupKey=(scope=state.world,map=state.map)=>scope+':'+map;
@@ -428,9 +428,10 @@ function ageLabel(ts){
  if(min<1)return ['剛剛',''];if(min<60)return [min+' 分鐘前',''];
  const h=Math.floor(min/60);if(h<24)return [h+' 小時前',''];return [Math.floor(h/24)+' 天前','stale'];
 }
-function anomalyCell(){
- return '<span class="status-text err" title="行情來源伺服器不屬於選定範圍或缺少有效伺服器 ID">資料異常</span>';
+function anomalyCell(reason='行情來源伺服器或掛單資料不一致，無法驗證'){
+ return '<span class="status-text err" title="'+safe(reason)+'">資料異常</span>';
 }
+function unverifiedStatsCell(){return anomalyCell('已使用詳細掛單驗證最低價，但尚未取得可信的四日成交統計');}
 function worldCell(p){
  return isAnomaly(p)?anomalyCell():p?.world&&isTaiwanWorld(p.world)?safe(worlds[p.world]):'—';
 }
@@ -443,13 +444,14 @@ function priceCell(i,p,showQuality=true){
  if(p.status==='missing')return '<span class="status-text">無市場資料</span>';
  if(p.status==='empty')return '<span class="status-text">無已知掛單</span>';
  if(!Number.isFinite(p.price))return '<span class="status-text">無資料</span>';
- return '<span class="priceval">'+fmt(p.price)+'</span><span class="unit">G</span>'+(showQuality?'<div class="itemmeta">'+safe(p.hq?'HQ':'NQ')+(p.refreshFailed?' · 更新失敗':'')+'</div>':'');
+ return '<span class="priceval"'+(p.verifiedListing?' title="已使用詳細掛單 API 驗證"':'')+'>'+fmt(p.price)+'</span><span class="unit">G</span>'+(showQuality?'<div class="itemmeta">'+safe(p.hq?'HQ':'NQ')+(p.refreshFailed?' · 更新失敗':'')+'</div>':'');
 }
 function averageCell(i,p,showQuality=true){
  if(!i.market)return '<span class="status-text">不可交易</span>';
  if(!p)return '<span class="status-text">尚未查詢</span>';
  if(p.status==='loading')return '<span class="status-text">查詢中…</span>';
  if(isAnomaly(p))return anomalyCell();
+ if(p.statisticsUnverified)return unverifiedStatsCell();
  if(p.status==='error')return '<span class="status-text err" title="'+safe(p.error)+'">查詢失敗</span>';
  const hasNq=Number.isFinite(p.nqAverage),hasHq=Number.isFinite(p.hqAverage);
  if(!hasNq&&!hasHq)return '<span class="status-text">無成交統計</span>';
@@ -467,6 +469,7 @@ function velocityCell(i,p,showQuality=true){
  if(!p)return '<span class="status-text">尚未查詢</span>';
  if(p.status==='loading')return '<span class="status-text">查詢中…</span>';
  if(isAnomaly(p))return anomalyCell();
+ if(p.statisticsUnverified)return unverifiedStatsCell();
  if(p.status==='error')return '<span class="status-text err" title="'+safe(p.error)+'">查詢失敗</span>';
  if(!Number.isFinite(p.dailyVolume))return '<span class="status-text" title="API 未回傳此範圍的成交量統計">無資料</span>';
  const label='NQ '+formatVolume(p.nqVolume)+' · HQ '+formatVolume(p.hqVolume);
@@ -501,6 +504,8 @@ function renderQueryTime(){
  if(records.some(p=>p.refreshFailed))note.push('部分更新失敗，保留舊資料');
  const anomalous=records.filter(isAnomaly).length;
  if(anomalous)note.push(anomalous+' 件資料異常');
+ const unverifiedStats=records.filter(p=>p.statisticsUnverified).length;
+ if(unverifiedStats)note.push(unverifiedStats+' 件成交統計待驗證');
  $('queryTimeNote').textContent=note.join(' · ');
 }
 function setStatus(msg,done=0,total=1,notice=false){
@@ -553,6 +558,35 @@ function parseResult(result,scope){
  if(!candidates.length){const last=upload.map(x=>parseTimestamp(x.timestamp)).filter(Boolean);return {status:last.length||dailyVolume!==null||nqAverage!==null||hqAverage!==null?'empty':'missing',timestamp:last.length?Math.max(...last):null,queried:Date.now(),...volumes}}
  candidates.sort((a,b)=>a.price-b.price);const min=candidates[0],u=upload.find(x=>Number(x.worldId)===min.world);
  return {status:'ok',...min,timestamp:parseTimestamp(u?.timestamp),queried:Date.now(),...volumes};
+}
+// Detailed endpoint: validate the individual listing's world and price rather than trust aggregate minPrice.
+// Do not substitute listing averages or detailed endpoint defaults for the 4-day aggregate sales statistics.
+function parseDetailedQuote(row,scope,previous){
+ if(!row||!Array.isArray(row.listings))return null;
+ const rootWorld=row.worldID??row.worldId;
+ if(rootWorld!=null&&!isWorldInScope(rootWorld,scope))return invalidQuote();
+ if(scope===DC&&row.dcName!=null&&row.dcName!==DC)return invalidQuote();
+ const upload=row.worldUploadTimes;
+ if(upload&&typeof upload==='object'&&!Array.isArray(upload)&&Object.keys(upload).some(id=>!isTaiwanWorld(id)))return invalidQuote();
+ const candidates=[];
+ for(const l of row.listings){
+  const price=l?.pricePerUnit,wid=l?.worldID??l?.worldId??(scope===DC?null:(rootWorld??scope));
+  if(!l||!Number.isFinite(price)||price<=0||typeof l.hq!=='boolean'||!isWorldInScope(wid,scope))return invalidQuote();
+  candidates.push({price,world:Number(wid),hq:l.hq,timestamp:parseTimestamp(l.lastReviewTime??upload?.[wid]??row.lastUploadTime)});
+ }
+ const min=candidates.sort((a,b)=>a.price-b.price)[0];
+ // If the server supplies a positive all-listings minimum, require the selected raw listing to agree.
+ if(Number.isFinite(row.minPrice)&&row.minPrice>0&&(!min||row.minPrice!==min.price))return invalidQuote();
+ if(row.hasData===false&&min)return invalidQuote();
+ const timestamp=parseTimestamp(row.lastUploadTime);
+ const statsUnverified=isAnomaly(previous)||previous?.statisticsUnverified===true;
+ const stats=statsUnverified?{statisticsUnverified:true}:Object.fromEntries(['dailyVolume','nqVolume','hqVolume','averagePrice','nqAverage','hqAverage'].filter(k=>Number.isFinite(previous?.[k])).map(k=>[k,previous[k]]));
+ if(min)return {status:'ok',...min,queried:Date.now(),verifiedListing:true,...stats};
+ // Genuine empty listing list is distinct from missing source data. A contradictory or unavailable response
+ // cannot clear an existing anomaly.
+ const hasData=row.hasData===true||(row.hasData!==false&&!!timestamp)||Object.keys(stats).some(k=>k!=='statisticsUnverified');
+ if(statsUnverified&&!hasData)return null;
+ return {status:hasData?'empty':'missing',timestamp,queried:Date.now(),verifiedListing:true,...stats};
 }
 async function fetchJson(url,signal){
  const res=await fetch(url,{signal,headers:{Accept:'application/json'},cache:'no-store'});
@@ -609,7 +643,7 @@ function queryDelay(ms,signal){
   timer=setTimeout(()=>finish(true),ms);signal.addEventListener('abort',cancel,{once:true});
  });
 }
-async function requestPriceChunk(scope,chunk,ctrl){
+async function requestPriceChunk(scope,chunk,ctrl,detail=false){
  if(ctrl.signal.aborted)throw new DOMException('查詢已停止','AbortError');
  const started=Date.now();
  for(const id of chunk)attempts.set(itemKey(scope,id),started);
@@ -617,8 +651,14 @@ async function requestPriceChunk(scope,chunk,ctrl){
  ctrl.signal.addEventListener('abort',abort,{once:true});
  const timer=setTimeout(()=>part.abort(),20000);
  try{
-  const j=await fetchJson('https://universalis.app/api/v2/aggregated/'+encodeURIComponent(scope)+'/'+chunk.join(','),part.signal);
+  const url='https://universalis.app/api/v2/'+(detail?'':'aggregated/')+encodeURIComponent(scope)+'/'+chunk.join(',')+(detail?'?listings=10&entries=0':'');
+  const j=await fetchJson(url,part.signal);
   if(ctrl.signal.aborted)throw new DOMException('查詢已停止','AbortError');
+  if(detail){
+   if(j?.items&&typeof j.items==='object'&&!Array.isArray(j.items))return new Map(Object.entries(j.items).filter(([id,x])=>x&&Number(x.itemID??x.itemId??id)===Number(id)).map(([id,x])=>[Number(id),x]));
+   if(chunk.length===1&&Number(j?.itemID??j?.itemId)===chunk[0])return new Map([[chunk[0],j]]);
+   throw new Error('詳細掛單 API 回應格式異常');
+  }
   if(!Array.isArray(j.results))throw new Error('API 回應格式異常');
   return new Map(j.results.map(x=>[Number(x.itemId??x.itemID),x]));
  }finally{clearTimeout(timer);ctrl.signal.removeEventListener('abort',abort)}
@@ -639,7 +679,24 @@ async function queryPrices(manual=true){
  }
  const ctrl=new AbortController(),job={scope,key,ctrl,idsSet:new Set(ids),switched:false};
  state.job=job;let processed=0,errors=0,success=0,empty=0,anomalous=0,rateLimited=false,retryFailed=false;
- const pending=new Set();
+ const pending=new Set(),verifyEmpty=new Set(),classified=new Set();
+ // Count only the latest accepted result per item, even when alternating endpoints.
+ function recordQuote(id,p){
+  if(classified.has(id)){
+   const old=cache.get(id);
+   if(old.status==='ok')success--;else if(isAnomaly(old))anomalous--;else empty--;
+  }
+  cache.set(id,p);classified.add(id);
+  if(p.status==='ok')success++;else if(isAnomaly(p))anomalous++;else empty++;
+ }
+ function afterAggregate(id,p){
+  recordQuote(id,p);
+  if(isAnomaly(p)){pending.add(id);verifyEmpty.delete(id)}
+  else{
+   pending.delete(id);
+   if(p.status==='empty'||p.status==='missing')verifyEmpty.add(id);else verifyEmpty.delete(id);
+  }
+ }
  render();setStatus('查詢中：'+(isMapOverview()?'寶圖本身':state.map==='all'?'所有可交易掉落物':'寶圖與可交易掉落物')+'（沿用 '+fmt(targets.length-ids.length)+' 件已有／近期請求資料）',0,ids.length);
  try{
   for(let pos=0;pos<ids.length&&!ctrl.signal.aborted;pos+=50){
@@ -648,8 +705,7 @@ async function queryPrices(manual=true){
     const found=await requestPriceChunk(scope,chunk,ctrl);
     for(const id of chunk){
      const result=found.get(id),p=result?parseResult(result,scope):{status:'missing',queried:Date.now()};
-     cache.set(id,p);
-     if(p.status==='ok')success++;else if(isAnomaly(p)){anomalous++;pending.add(id)}else empty++;
+     afterAggregate(id,p);
     }
     persistCache(scope);
    }catch(e){
@@ -666,41 +722,50 @@ async function queryPrices(manual=true){
    if(groupKey()===key){setStatus('已處理 '+fmt(processed)+' / '+fmt(ids.length)+' 件；有價 '+fmt(success)+' 件，無資料／無掛單 '+fmt(empty)+' 件，資料異常 '+fmt(anomalous)+' 件，失敗 '+fmt(errors)+' 件。',processed,ids.length);render()}
    if(pos+50<ids.length&&!ctrl.signal.aborted)await queryDelay(250,ctrl.signal);
   }
-  // Only retry items flagged by this job, never normal items or old cached anomalies.
-  // Group into the original 50-item batches, wait between rounds, and cap at 4 extra requests per item (3s, 3s, 5s, 5s).
-  for(let round=1;round<=ANOMALY_RETRY_MAX&&pending.size&&!ctrl.signal.aborted&&!rateLimited&&!retryFailed;round++){
+  // Alternate the original lightweight aggregation with bounded detail lookups (3,3,5,5).
+  // Missing/empty results use only the next detail stage, never the aggregate retry rounds.
+  for(let round=1;round<=ANOMALY_RETRY_MAX&&!ctrl.signal.aborted&&!rateLimited&&!retryFailed;round++){
+   if(!pending.size&&!verifyEmpty.size)break;
+   const {delay,detail}=ANOMALY_RETRY_STAGES[round-1];
+   const retryIds=detail?[...new Set([...pending,...verifyEmpty])]:[...pending];
+   if(!retryIds.length)continue;
    if(rateLimitUntil>Date.now()){rateLimited=true;break}
-   const delay=ANOMALY_RETRY_DELAYS_MS[round-1];
-   if(groupKey()===key)setStatus('偵測到 '+fmt(pending.size)+' 件異常行情，'+(delay/1000)+' 秒後自動重查（'+round+' / '+ANOMALY_RETRY_MAX+'）…',processed,ids.length);
+   const label=detail?'詳細掛單驗證':'彙總行情重查';
+   if(groupKey()===key)setStatus('偵測到 '+fmt(retryIds.length)+' 件異常／無掛單行情，'+(delay/1000)+' 秒後'+label+'（'+round+' / '+ANOMALY_RETRY_MAX+'）…',processed,ids.length);
    if(!await queryDelay(delay,ctrl.signal))break;
-   const retryIds=[...pending];
    for(let pos=0;pos<retryIds.length&&!ctrl.signal.aborted;pos+=50){
     if(rateLimitUntil>Date.now()){rateLimited=true;break}
     const chunk=retryIds.slice(pos,pos+50);
-    // The retry alone is a bounded exception to the cooldown. Preserve its attempt timestamp
-    // even on cancellation or network failure, without changing the last successful query time.
+    // A bounded automatic verification is the sole exception to the 60-second user cooldown.
     const started=Date.now();
-    for(const id of chunk){const old=cache.get(id);cache.set(id,{...old,lastAttempt:started})}
+    for(const id of chunk){
+     const old=cache.get(id);cache.set(id,{...old,lastAttempt:started});
+     if(detail)verifyEmpty.delete(id); // A plain no-listings item gets one detailed check.
+    }
     persistCache(scope);
     try{
-     const found=await requestPriceChunk(scope,chunk,ctrl);
+     const found=await requestPriceChunk(scope,chunk,ctrl,detail);
      for(const id of chunk){
       const result=found.get(id);
       if(!result)continue;
-      const p=parseResult(result,scope);
-      if(p.status==='missing')continue; // No usable new result: keep the anomaly flagged.
-      cache.set(id,p);
-      if(isAnomaly(p))continue;
-      pending.delete(id);anomalous--;
-      if(p.status==='ok')success++;else empty++;
+      if(detail){
+       const p=parseDetailedQuote(result,scope,cache.get(id));
+       if(!p)continue;
+       recordQuote(id,p);
+       if(isAnomaly(p))pending.add(id);else pending.delete(id);
+      }else{
+       const p=parseResult(result,scope);
+       if(p.status==='missing')continue;
+       afterAggregate(id,p);
+      }
      }
      persistCache(scope);
     }catch(e){
      if(ctrl.signal.aborted)break;
      if(e.status===429)rateLimited=true;else retryFailed=true;
-     break; // Do not retry connection, server, format or rate-limit failures.
+     break; // No further automatic requests on HTTP, format, or rate-limit failure.
     }
-    if(groupKey()===key){setStatus('異常行情重查（'+round+' / '+ANOMALY_RETRY_MAX+'）：尚有 '+fmt(pending.size)+' 件異常。',processed,ids.length);render()}
+    if(groupKey()===key){setStatus(label+'（'+round+' / '+ANOMALY_RETRY_MAX+'）：尚有 '+fmt(pending.size)+' 件異常、'+fmt(verifyEmpty.size)+' 件尚待驗證。',processed,ids.length);render()}
     if(pos+50<retryIds.length&&!ctrl.signal.aborted)await queryDelay(250,ctrl.signal);
    }
   }
